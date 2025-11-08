@@ -98,6 +98,8 @@ export default function VideoCallInterface({ roomName, userName }: VideoCallInte
 
           // Enable camera and microphone after connection is established
           try {
+            if (!room) return
+
             console.log('📹 Enabling camera and microphone...')
             await room.localParticipant.enableCameraAndMicrophone()
 
@@ -107,6 +109,9 @@ export default function VideoCallInterface({ roomName, userName }: VideoCallInte
               localVideoTrack.attach(localVideoRef.current)
               console.log('✅ Local video attached')
             }
+
+            // Note: Agent auto-joins in dev mode, no dispatch needed
+            console.log('⏳ Waiting for AI agent to join...')
           } catch (error) {
             console.error('❌ Failed to enable camera/microphone:', error)
           }
@@ -194,6 +199,52 @@ export default function VideoCallInterface({ roomName, userName }: VideoCallInte
             timestamp: new Date(),
             userName: participant?.identity || 'Unknown'
           }])
+        })
+
+        // Listen for transcriptions (speech-to-text)
+        room.on(RoomEvent.TranscriptionReceived, (segments, participant, publication) => {
+          console.log('📝 Transcription received:', segments)
+
+          // ONLY process FINAL transcripts, ignore partial/interim updates
+          const finalSegments = segments.filter(s => s.final === true)
+
+          if (finalSegments.length === 0) {
+            console.log('⏭️ Ignoring partial transcript update')
+            return
+          }
+
+          // Combine all final segments into one message
+          const transcriptText = finalSegments.map(s => s.text).join(' ')
+
+          if (transcriptText && transcriptText.trim()) {
+            // Determine role based on participant
+            const isAgent = participant?.identity?.includes('agent') || participant?.identity?.includes('tavus')
+            const role = isAgent ? 'assistant' : 'user'
+
+            console.log(`✅ Adding ${role} FINAL transcript:`, transcriptText)
+
+            setMessages(prev => {
+              // Check if this exact message already exists (deduplication)
+              const exists = prev.some(msg =>
+                msg.role === role &&
+                msg.content === transcriptText &&
+                msg.userName === (participant?.identity || (isAgent ? 'Ornina AI' : 'You'))
+              )
+
+              if (exists) {
+                console.log('⏭️ DUPLICATE - Message already exists, skipping')
+                return prev
+              }
+
+              return [...prev, {
+                id: `transcript-${Date.now()}`,
+                role: role,
+                content: transcriptText,
+                timestamp: new Date(),
+                userName: participant?.identity || (isAgent ? 'Ornina AI' : 'You')
+              }]
+            })
+          }
         })
 
         // Generate token and connect
